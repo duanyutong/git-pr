@@ -680,7 +680,13 @@ impl Application {
                     base: base.clone(),
                 };
                 crate::identity::store::begin(&self.commands, &github.config.repo, &attempt)?;
-                github.create(&mut state.stack[i], base).context(Fatal)?;
+                if let Some(pr) = github.create(&mut state.stack[i], base).context(Fatal)?
+                    && github.config.output == "{url} {title}"
+                {
+                    self.commands
+                        .terminal
+                        .preview_created(pr, github.config.stack_up);
+                }
                 let commit = &state.stack[i];
                 if let Some(binding) = &commit.publication {
                     crate::identity::store::persist(

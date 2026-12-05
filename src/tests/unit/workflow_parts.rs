@@ -1840,22 +1840,34 @@ fn native_reconciliation_propagates_not_found_at_every_request_boundary() {
 }
 
 #[test]
-fn interactive_creations_are_listed_once_before_stack_sections_even_on_later_failure() {
+fn interactive_creations_are_listed_once_after_reconciliation_or_failure() {
     use crate::tests::unit::support::Response;
 
-    for fail_link in [false, true] {
+    for (fail_link, stack_up, existing) in [
+        (false, true, false),
+        (true, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
         let world = World::new(2);
-        world.0.lock().unwrap().rich_output = true;
+        if existing {
+            world.run(&["--no-stack"]).unwrap();
+        }
+        {
+            let mut memory = world.0.lock().unwrap();
+            memory.rich_output = true;
+            memory.trace.clear();
+        }
         if fail_link {
             world.http(
                 "POST stacks",
                 vec![Response::Output(404, "not found".into())],
             );
         }
-        let orientation = if fail_link {
-            "--stack-up=false"
-        } else {
+        let orientation = if stack_up {
             "--stack-up=true"
+        } else {
+            "--stack-up=false"
         };
         assert_eq!(
             world
@@ -1869,50 +1881,69 @@ fn interactive_creations_are_listed_once_before_stack_sections_even_on_later_fai
             .enumerate()
             .filter(|(_, event)| event["kind"] == "results")
             .collect();
+        let native_link = trace
+            .iter()
+            .position(|event| event["path"] == "stacks" && event["method"] == "POST")
+            .unwrap();
+        let previews: Vec<_> = trace
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event["kind"] == "creation-preview")
+            .collect();
+        if existing {
+            assert_eq!(results.as_slice(), &[]);
+            assert_eq!(previews.as_slice(), &[]);
+            continue;
+        }
+        let posts: Vec<_> = trace
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| {
+                (event["path"] == "pulls" && event["method"] == "POST").then_some(i)
+            })
+            .collect();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(previews.len(), 2);
+        assert!(posts[0] < previews[0].0 && previews[0].0 < posts[1]);
+        assert!(posts[1] < previews[1].0 && previews[1].0 < native_link);
+        for (i, (_, preview)) in previews.into_iter().enumerate() {
+            assert_eq!(preview["number"], 101 + i);
+            assert_eq!(preview["title"], format!("Feature {}", i + 1));
+            assert_eq!(preview["draft"], true);
+        }
         assert_eq!(results.len(), 1);
         let (shown, event) = results[0];
         assert_eq!(event["drafts"], 2);
         assert_eq!(
             event["numbers"],
-            serde_json::json!(if fail_link { [101, 102] } else { [102, 101] })
+            serde_json::json!(if stack_up { [102, 101] } else { [101, 102] })
         );
-        let last_create = trace
-            .iter()
-            .rposition(|event| event["path"] == "pulls" && event["method"] == "POST")
-            .unwrap();
-        let sections = trace
-            .iter()
-            .position(|event| {
-                event["body"]["query"]
-                    .as_str()
-                    .is_some_and(|query| query.contains("updatePullRequest"))
-            })
-            .unwrap();
-        assert!(last_create < shown && shown < sections);
+        assert!(native_link < shown);
     }
 }
 
 #[test]
-fn mixed_interactive_results_defer_existing_prs_and_custom_output_has_one_listing() {
+fn mixed_interactive_results_and_custom_output_each_have_one_listing() {
     let world = World::new(1);
     world.run(&["--no-stack"]).unwrap();
-    {
+    let old_body = {
         let mut memory = world.0.lock().unwrap();
-        memory.commits.push(commit(2));
-        "topic/2".clone_into(&mut memory.branch);
+        memory.commits.extend([commit(2), commit(3)]);
+        "topic/3".clone_into(&mut memory.branch);
         memory.rich_output = true;
         memory.trace.clear();
-    }
+        memory.prs[&101]["body"].clone()
+    };
     world.run(&["--no-stack"]).unwrap();
+    assert_ne!(world.0.lock().unwrap().prs[&101]["body"], old_body);
     let trace = world.trace();
     let results: Vec<_> = trace
         .iter()
         .filter(|event| event["kind"] == "results")
         .collect();
-    assert_eq!(results.len(), 2);
-    assert_eq!(results[0]["numbers"], serde_json::json!([102]));
-    assert_eq!(results[1]["numbers"], serde_json::json!([101]));
-    assert_eq!(results[1]["summaries"], serde_json::json!([101]));
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["numbers"], serde_json::json!([103, 102, 101]));
+    assert_eq!(results[0]["summaries"], serde_json::json!([101, 102, 103]));
 
     world.0.lock().unwrap().trace.clear();
     world.run(&["--no-stack"]).unwrap();
@@ -1922,7 +1953,7 @@ fn mixed_interactive_results_defer_existing_prs_and_custom_output_has_one_listin
         .filter(|event| event["kind"] == "results")
         .collect();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["numbers"], serde_json::json!([102, 101]));
+    assert_eq!(results[0]["numbers"], serde_json::json!([103, 102, 101]));
 
     let custom = World::new(1);
     custom.0.lock().unwrap().rich_output = true;
@@ -1931,7 +1962,7 @@ fn mixed_interactive_results_defer_existing_prs_and_custom_output_has_one_listin
         !custom
             .trace()
             .iter()
-            .any(|event| event["kind"] == "results")
+            .any(|event| event["kind"] == "results" || event["kind"] == "creation-preview")
     );
     assert_eq!(
         custom.0.lock().unwrap().stdout.matches("/pull/101").count(),
@@ -1966,7 +1997,6 @@ fn presentation_handles_unknown_authors_and_each_pr_status_without_io() {
             },
         ],
         &[],
-        false,
     );
     assert!(w.0.lock().unwrap().stdout.contains("(created)"));
     assert!(w.0.lock().unwrap().stdout.contains("(updated)"));
@@ -3020,6 +3050,8 @@ fn missing_selected_identity_cannot_trigger_unplanned_creation() {
 #[test]
 fn rich_presentations_replace_only_default_lists_and_preserve_workflow_effects() {
     use crate::commands::Terminal;
+    use crate::tests::unit::support::Response;
+
     #[derive(Debug)]
     struct Plain(std::sync::Arc<World>);
     impl Terminal for Plain {
@@ -3034,24 +3066,34 @@ fn rich_presentations_replace_only_default_lists_and_preserve_workflow_effects()
         }
     }
     let plain = World::new(3);
-    let mut app = plain.app();
-    app.commands.terminal = std::sync::Arc::new(Plain(plain.clone()));
-    app.execute(
-        &crate::cli::Flags::parse(vec!["--no-stack".into()]).unwrap(),
-        &std::collections::BTreeMap::from([("HOME".into(), "/unit/home".into())]),
-    )
-    .unwrap();
+    let run_plain = |argument: &str| {
+        let mut app = plain.app();
+        app.commands.terminal = std::sync::Arc::new(Plain(plain.clone()));
+        app.execute(
+            &crate::cli::Flags::parse(vec![argument.into()]).unwrap(),
+            &std::collections::BTreeMap::from([("HOME".into(), "/unit/home".into())]),
+        )
+    };
+    run_plain("--no-stack").unwrap();
     let rich = World::new(3);
     rich.0.lock().unwrap().rich_output = true;
     rich.run(&["--no-stack"]).unwrap();
     let mut rich_trace = rich.trace();
-    rich_trace.retain(|event| event["kind"] != "results");
+    rich_trace.retain(|event| event["kind"] != "results" && event["kind"] != "creation-preview");
     assert_eq!(plain.trace(), rich_trace);
     assert_eq!(plain.0.lock().unwrap().prs, rich.0.lock().unwrap().prs);
     let output = rich.0.lock().unwrap().stdout.clone();
     assert!(!output.contains("Stack of") && !output.contains(&commit(1).to_string()));
     rich.run(&["--no-stack", "--output={number}"]).unwrap();
     assert!(rich.0.lock().unwrap().stdout.contains("Stack of 3"));
+
+    plain.0.lock().unwrap().stdout.clear();
+    plain.http(
+        "POST stacks",
+        vec![Response::Output(404, "not found".into())],
+    );
+    assert!(run_plain("--github-stack").is_err());
+    assert!(!plain.0.lock().unwrap().stdout.contains("✓ Pull requests"));
 }
 
 #[test]
@@ -3124,7 +3166,7 @@ fn stack_orientation_controls_preview_and_results_without_reordering_submission(
             original.iter().map(|c| &c.hash).collect::<Vec<_>>()
         );
         w.0.lock().unwrap().stdout.clear();
-        w.app().print_results(&config, &original, &[], false);
+        w.app().print_results(&config, &original, &[]);
         let results = w.0.lock().unwrap().stdout.clone();
         assert_eq!(
             results.find("Feature 3") < results.find("Feature 1"),

@@ -136,6 +136,12 @@ pub(crate) trait Terminal: Debug + Send + Sync {
     fn has_rich_results(&self) -> bool {
         false
     }
+    fn preview_created(
+        &self,
+        _pr: crate::model::pull_request::PullRequestSummary,
+        _stack_up: bool,
+    ) {
+    }
     fn results(
         &self,
         _commits: &[&crate::model::Commit],

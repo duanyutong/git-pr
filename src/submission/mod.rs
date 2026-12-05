@@ -180,25 +180,8 @@ impl Application {
         if self.checkpoint(config, Checkpoint::PrCreate) {
             return Ok(());
         }
-        let showed_created = self.show_created_results(&github, state.selected());
-        self.stage("Updating stack sections…", "Reconciled descriptions");
-        let associations = crate::identity::resolve::verify_bindings(
-            &self.commands,
-            &config.repo,
-            state.selected(),
-        )?;
-        let numbers = diagnostics.phase("PR descriptions and stack sections", || Self::update_descriptions(config, git, &github, &state))
-            .context("PR content reconciliation failed after publication; pushed refs and completed PR changes are retained")?;
-        diagnostics.phase("native stack links", || Self::native_stack(&github, &state, &publication.bases, publication.links_native()))
-            .context("native stack reconciliation failed after publication; pushed refs and completed PR changes are retained")?;
-        self.finish_submission(
-            &github,
-            &mut state,
-            &publication,
-            &associations,
-            &numbers,
-            showed_created,
-        )
+        self.finish_submission(git, &github, &mut state, &publication)
+            .inspect_err(|_| self.show_created_after_failure(&github, state.selected()))
     }
 
     fn record_selection(&self, config: &Config, state: &State) {
@@ -234,27 +217,32 @@ impl Application {
 
     fn finish_submission(
         &self,
+        git: Git<'_>,
         github: &GitHub<'_>,
         state: &mut State,
         publication: &pull_requests::Publication,
-        associations: &crate::identity::store::Records,
-        numbers: &[u64],
-        showed_created: bool,
     ) -> Result<()> {
+        let config = github.config;
+        let diagnostics = &self.commands.diagnostics;
+        self.stage("Updating stack sections…", "Reconciled descriptions");
+        let associations = crate::identity::resolve::verify_bindings(
+            &self.commands,
+            &config.repo,
+            state.selected(),
+        )?;
+        let numbers = diagnostics.phase("PR descriptions and stack sections", || Self::update_descriptions(config, git, github, state))
+            .context("PR content reconciliation failed after publication; pushed refs and completed PR changes are retained")?;
+        diagnostics.phase("native stack links", || Self::native_stack(github, state, &publication.bases, publication.links_native()))
+            .context("native stack reconciliation failed after publication; pushed refs and completed PR changes are retained")?;
         self.stage(
             "Verifying final state and cleaning up",
             "Final state verified",
         );
-        self.commands
-            .diagnostics
-            .phase("final verification and cleanup", || {
-                publication.finish(github, state)
-            })?;
-        let cleanup = self
-            .commands
-            .diagnostics
-            .start("phase", || "publication metadata cleanup".into());
-        if let Err(error) = crate::identity::resolve::cleanup(github, associations, &state.stack) {
+        diagnostics.phase("final verification and cleanup", || {
+            publication.finish(github, state)
+        })?;
+        let cleanup = diagnostics.start("phase", || "publication metadata cleanup".into());
+        if let Err(error) = crate::identity::resolve::cleanup(github, &associations, &state.stack) {
             self.commands.warn(&format!(
                 "could not finish merged publication metadata cleanup; retained associations may be retried: {error:#}"
             ));
@@ -264,27 +252,12 @@ impl Application {
             commit.metadata_updated |= github.was_updated(commit.pr_number);
         }
         self.commands.terminal.finish(true);
-        let summaries = if github.config.output == "{url} {title}" {
-            if showed_created {
-                let created: std::collections::HashSet<_> = state
-                    .selected()
-                    .iter()
-                    .filter(|commit| !commit.skip && commit.newly_created)
-                    .map(|commit| commit.pr_number)
-                    .collect();
-                let remaining: Vec<_> = numbers
-                    .iter()
-                    .copied()
-                    .filter(|number| !created.contains(number))
-                    .collect();
-                github.summaries(&remaining)
-            } else {
-                github.summaries(numbers)
-            }
+        let summaries = if config.output == "{url} {title}" {
+            github.summaries(&numbers)
         } else {
             Vec::new()
         };
-        self.print_results(github.config, state.selected(), &summaries, showed_created);
+        self.print_results(config, state.selected(), &summaries);
         Ok(())
     }
 

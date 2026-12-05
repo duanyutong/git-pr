@@ -388,7 +388,11 @@ impl GitHub<'_> {
             .map_or(0, |p| p.number))
     }
 
-    pub(crate) fn create(&self, commit: &mut Commit, base: &str) -> Result<()> {
+    pub(crate) fn create(
+        &self,
+        commit: &mut Commit,
+        base: &str,
+    ) -> Result<Option<crate::model::pull_request::PullRequestSummary>> {
         let body = crate::stack::description::initial_body(&commit.message, self.template)
             .with_context(|| format!("failed to prepare PR creation for {:?}", commit.title))?;
         let draft = policy::is_draft(
@@ -422,7 +426,7 @@ impl GitHub<'_> {
                 }
                 commit.pr_number = number;
                 self.commands.outcomes.confirm(effect);
-                return Ok(());
+                return Ok(None);
             }
         };
         let pr = observation::decode_rest(
@@ -433,6 +437,7 @@ impl GitHub<'_> {
         .with_context(|| format!("invalid PR creation response for head {:?} and base {base:?}; a PR may already exist. Verify the remote PR before retrying submission", commit.remote_ref()))?;
         commit.pr_number = pr.number;
         commit.newly_created = true;
+        let summary = pr.summary();
         self.commands.outcomes.confirm(effect);
         self.session
             .heads()
@@ -441,7 +446,7 @@ impl GitHub<'_> {
             .push(pr.number);
         self.observed(pr, response.acquired, None);
         guard(&self.session.head_times).insert(commit.remote_ref().into(), response.acquired);
-        Ok(())
+        Ok(Some(summary))
     }
 
     pub(crate) fn refresh_prs(&self, numbers: &[u64]) -> Result<()> {

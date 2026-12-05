@@ -929,6 +929,18 @@ impl Terminal for World {
     fn has_rich_results(&self) -> bool {
         self.0.lock().unwrap().rich_output
     }
+    fn preview_created(&self, pr: crate::model::pull_request::PullRequestSummary, _: bool) {
+        let mut memory = self.0.lock().unwrap();
+        if memory.rich_output {
+            memory.trace.push(json!({
+                "kind":"creation-preview",
+                "number":pr.number,
+                "title":pr.title,
+                "draft":pr.lifecycle == crate::model::pull_request::Lifecycle::Draft,
+            }));
+            drop(memory);
+        }
+    }
     fn results(
         &self,
         commits: &[&Commit],

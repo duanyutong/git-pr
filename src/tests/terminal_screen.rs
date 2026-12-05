@@ -102,6 +102,67 @@ fn assert_no_transient(screen: &str) {
     );
 }
 
+#[test]
+fn live_creation_previews_coexist_with_progress_and_clear_before_results() {
+    for (columns, rows, stack_up) in [(40_u16, 4_u16, true), (80, 24, false)] {
+        let screen = ScreenTerminal::with_size(columns, rows);
+        let progress = controlled(&screen, false);
+        let repaint = || {
+            paint_frame(
+                &progress.shared,
+                &mut lock(&progress.shared.state),
+                1,
+                usize::from(columns),
+                usize::from(rows),
+            );
+        };
+        progress.stage_with_completion("Creating PRs", "PR creation completed");
+        for number in 101..=105 {
+            progress.preview_created(
+                PullRequestSummary {
+                    number,
+                    title: Some(if number == 105 {
+                        "Long title: 日本語 café 東京 日本語 café 東京".into()
+                    } else {
+                        format!("Feature {number}")
+                    }),
+                    lifecycle: if number == 105 {
+                        Lifecycle::Draft
+                    } else {
+                        Lifecycle::Open
+                    },
+                },
+                stack_up,
+            );
+        }
+        repaint();
+        let text = screen.contents();
+        assert!(text.contains("Creating PRs"));
+        assert!(text.contains("Created #105 (draft) · Long title:"));
+        assert!(!text.contains("#101"));
+        assert_eq!(text.find("#105") < text.find("#104"), stack_up);
+
+        progress.stage_with_completion("Updating PRs", "PR updates completed");
+        let request = progress.start_network_activity(
+            "Updating PRs",
+            crate::commands::Network::Api,
+            "GitHub API · GraphQL",
+        );
+        repaint();
+        let text = screen.contents();
+        assert!(text.contains("Updating PRs"));
+        assert!(text.contains("Created #105 (draft)"));
+        assert_eq!(text.contains("Created #104 (open)"), columns == 80);
+        progress.end_activity(request);
+        progress.finish(true);
+        progress.out("Final PR listing");
+        let text = screen.contents();
+        assert_no_transient(&text);
+        assert!(!text.contains("Created #"));
+        assert!(text.contains("Final PR listing"));
+    }
+}
+
 fn visible_lines(screen: &str) -> Vec<&str> {
     screen
         .lines()

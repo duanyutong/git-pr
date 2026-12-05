@@ -1,7 +1,7 @@
 //! Terminal presentation, capability detection and a single event-driven renderer.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fmt::Write as _,
     io::IsTerminal as _,
     sync::{Arc, Condvar, Mutex, MutexGuard},
@@ -18,8 +18,13 @@ use super::{
 
 use crate::{
     commands::Terminal,
-    model::{Commit, Repository},
+    model::{
+        Commit, Repository,
+        pull_request::{Lifecycle, PullRequestSummary},
+    },
 };
+
+const CREATED_PREVIEW_LIMIT: usize = 4;
 
 #[derive(Debug)]
 struct Activity {
@@ -38,6 +43,12 @@ struct Progress {
 }
 
 #[derive(Debug, Default)]
+struct CreationPreview {
+    prs: VecDeque<PullRequestSummary>,
+    tip_first: bool,
+}
+
+#[derive(Debug, Default)]
 struct State {
     next: u64,
     activities: BTreeMap<u64, Activity>,
@@ -45,6 +56,7 @@ struct State {
     completed_stage: Option<String>,
     detail: String,
     progress: Option<Progress>,
+    creation_preview: CreationPreview,
     quota: Option<(String, Instant, Duration)>,
     painted: usize,
     fallback_reported: bool,
@@ -300,6 +312,7 @@ impl Terminal for ProgressTerminal {
         state.activities.clear();
         state.detail.clear();
         state.progress = None;
+        state.creation_preview.prs.clear();
     }
 
     fn outcome(&self, completed: &str) {
@@ -407,6 +420,21 @@ impl Terminal for ProgressTerminal {
 
     fn has_rich_results(&self) -> bool {
         self.shared.rich
+    }
+
+    fn preview_created(&self, mut pr: PullRequestSummary, stack_up: bool) {
+        if self.shared.rich {
+            pr.title = pr.title.as_deref().map(single_line);
+            let mut state = lock(&self.shared.state);
+            let preview = &mut state.creation_preview;
+            if preview.prs.len() == CREATED_PREVIEW_LIMIT {
+                preview.prs.pop_front();
+            }
+            preview.prs.push_back(pr);
+            preview.tip_first = stack_up;
+            drop(state);
+            self.shared.wake.notify_all();
+        }
     }
 
     fn results(
@@ -615,11 +643,21 @@ fn paint_frame(shared: &Shared, state: &mut State, frame: usize, columns: usize,
         } else {
             "36"
         };
-        shared.terminal.err(&format!(
-            "\r\x1b[2K{}",
-            paint(&lines.join("\r\n"), colour, shared.colour)
-        ));
+        let mut text = lines.join("\r\n");
         state.painted = lines.len();
+        let available = rows - state.painted - 1;
+        for line in created_preview(
+            &state.creation_preview,
+            columns.saturating_sub(1),
+            available,
+        ) {
+            text.push_str("\r\n");
+            text.push_str(&line);
+            state.painted += 1;
+        }
+        shared
+            .terminal
+            .err(&format!("\r\x1b[2K{}", paint(&text, colour, shared.colour)));
     } else if !state.fallback_reported {
         // Preserve facts in narrow panes without making transient descriptions or
         // an animation frame permanent terminal history.
@@ -650,6 +688,35 @@ fn paint_frame(shared: &Shared, state: &mut State, frame: usize, columns: usize,
         state.fallback_reported = true;
     }
     state.painted_width = columns;
+}
+
+fn created_preview(preview: &CreationPreview, width: usize, available: usize) -> Vec<String> {
+    let mut lines: Vec<_> = preview
+        .prs
+        .iter()
+        .skip(preview.prs.len().saturating_sub(available))
+        .filter_map(|pr| {
+            let status = match pr.lifecycle {
+                Lifecycle::Open => "open",
+                Lifecycle::Draft => "draft",
+                _ => "state unverified",
+            };
+            let identity = format!("    Created #{} ({status})", pr.number);
+            (identity.width() <= width).then(|| {
+                let title_width = width.saturating_sub(identity.width() + 3);
+                match pr.title.as_deref() {
+                    Some(title) if title_width > 0 && !title.is_empty() => {
+                        format!("{identity} · {}", clip(title, title_width))
+                    }
+                    _ => identity,
+                }
+            })
+        })
+        .collect();
+    if preview.tip_first {
+        lines.reverse();
+    }
+    lines
 }
 
 fn stage_result(

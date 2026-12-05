@@ -355,8 +355,10 @@ Lookahead cases cover malformed and mismatched ancillary identities, changed hea
 Lost, malformed, partial and throttled responses shall preserve confirmed changes without replaying the base mutation.
 Paired observation tests require overlapping execution and completion of both workers before an error or worker panic is propagated.
 
-Terminal tests cover a single animation worker, named stage outcomes, bounded selection previews, separated result blocks, complete wrapped titles, aligned timings, narrow displays, Unicode grapheme widths, elapsed and remaining timers, confirmation suspension and durable redirected wait notices.
+Terminal tests cover a single animation worker, named stage outcomes, bounded selection previews, a single completion listing for mixed outcomes, complete wrapped titles, aligned timings, narrow displays, Unicode grapheme widths, elapsed and remaining timers, confirmation suspension and durable redirected wait notices.
 Within-stage counters cover PR creation, base checks, descriptions and label reconciliation; current PR identities precede ancillary request and quota details.
+Confirmed creations shall be made available to the renderer before subsequent requests.
+Rendered previews shall share the live frame with activity information and clear before the final listing.
 Description counters advance only after unchanged content is verified, a REST update succeeds or an entire dispatched batch is acknowledged or successfully recovered.
 Recovery assertions require monotonic counters without duplicate completion, whilst rejection preserves an incomplete count.
 Native pseudo-terminal fixtures at 40 and 80 columns withhold each operation until its intermediate count and current PR identity have been observed, including a changing timer before the first operation completes.

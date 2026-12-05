@@ -195,15 +195,8 @@ impl Application {
         config: &Config,
         commits: &[Commit],
         summaries: &[crate::model::pull_request::PullRequestSummary],
-        showed_created: bool,
     ) {
-        let mut visible: Vec<_> = commits
-            .iter()
-            .filter(|c| !(c.skip || (showed_created && c.newly_created)))
-            .collect();
-        if showed_created && visible.is_empty() && summaries.is_empty() {
-            return;
-        }
+        let mut visible: Vec<_> = commits.iter().filter(|c| !c.skip).collect();
         if config.stack_up {
             visible.reverse();
         }
@@ -263,21 +256,21 @@ impl Application {
         }
     }
 
-    pub(super) fn show_created_results(
+    pub(super) fn show_created_after_failure(
         &self,
         github: &crate::github::GitHub<'_>,
         commits: &[Commit],
-    ) -> bool {
+    ) {
         let config = github.config;
         if config.output != "{url} {title}" || !self.commands.terminal.has_rich_results() {
-            return false;
+            return;
         }
         let mut created: Vec<_> = commits
             .iter()
             .filter(|commit| !commit.skip && commit.newly_created)
             .collect();
         if created.is_empty() {
-            return false;
+            return;
         }
         let numbers: Vec<_> = created.iter().map(|commit| commit.pr_number).collect();
         let mut cached = github.cached_summaries(&numbers);
@@ -296,7 +289,7 @@ impl Application {
         if config.stack_up {
             created.reverse();
         }
-        self.commands.terminal.finish(true);
+        self.commands.terminal.finish(false);
         self.commands.terminal.results(
             &created,
             &config.repo,
@@ -304,7 +297,7 @@ impl Application {
             config.hyperlinks,
             &summaries,
             config.use_icon_font,
-        )
+        );
     }
 }
 

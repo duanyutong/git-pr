@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "git-pr"
-version = "0.10.28"
+version = "0.10.29"
 dependencies = [
  "anyhow",
  "base64",
